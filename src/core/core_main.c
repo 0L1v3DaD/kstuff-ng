@@ -2487,7 +2487,7 @@ if (fwver < 0x1400) {
     }
 #endif
 #endif
-    notify("Welcome To Kstuff NG 1.05\nPlayStation 5 FW: %x.%02x (%s)\nBy EchoStretch, Drakmor, Pharaoh2k, ArkSama and Fuuko",
+    notify("Welcome To Kstuff NG 1.06\nPlayStation 5 FW: %x.%02x (%s)\nBy EchoStretch, Drakmor, Pharaoh2k, Mart, ArkSama and Fuuko",
            (unsigned int)(fwver >> 8), (unsigned int)(fwver & 0xFF), console_type);
     return 0;
 }
