@@ -10,24 +10,25 @@ CFLAGS += -Wall -Werror -Os -g0
 # consumers. Without this, editing e.g. src/fpkg/fpkg_profiles.inc silently
 # leaves a stale object linked into kstuff.elf.
 CFLAGS += -MMD -MP
-FPKG_FW_14_PLUS ?= 1
+# 14.xx: build the KELF trap path without ring-0 single-step (the hypervisor never returns a kernel #DB).
+# Fixed at build time: 1 only works on 14.xx, 0 only below it. The other 14.xx switches follow it.
+KSTUFF_KELF_NO_TF ?= 1
+FPKG_FW_14_PLUS ?= $(KSTUFF_KELF_NO_TF)
 FPKG_RESUME_TIMEOUT_US ?= 60000000
 KSTUFF_OBS ?= 0
 KSTUFF_RIK_PROBE ?= 0
-# 14.xx: build the KELF trap path without ring-0 single-step (the hypervisor never returns a kernel #DB)
-KSTUFF_KELF_NO_TF ?= 1
 KSTUFF_DIAG_SKIP_SHELLCORE ?= 0
 # Pause after each load marker so klog survives a panic; costs ~7 s per load
 KSTUFF_DIAG_SLOW ?= $(KSTUFF_RIK_PROBE)
 # 14.xx no-TF only: FPKG verifyImage via SblPfs:sx owner poisoning (P1) plus return-address hijack (P2)
-KSTUFF_FPKG_P2 ?= 1
+KSTUFF_FPKG_P2 ?= $(KSTUFF_KELF_NO_TF)
 ifneq ($(KSTUFF_FPKG_P2),0)
 ifeq ($(KSTUFF_KELF_NO_TF),0)
 $(error KSTUFF_FPKG_P2 requires KSTUFF_KELF_NO_TF=1)
 endif
 endif
 # 14.xx no-TF only: FSELF authmgr emulation via "auth sm sx" owner poisoning (P3)
-KSTUFF_FSELF_P3 ?= 1
+KSTUFF_FSELF_P3 ?= $(KSTUFF_KELF_NO_TF)
 ifneq ($(KSTUFF_FSELF_P3),0)
 ifeq ($(KSTUFF_KELF_NO_TF),0)
 $(error KSTUFF_FSELF_P3 requires KSTUFF_KELF_NO_TF=1)

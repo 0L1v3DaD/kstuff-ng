@@ -9,6 +9,7 @@
 #include "../include/r0gdb-bootstrap.h"
 #include "fpkg/fpkg_manager.h"
 #include "shellui_patch.h"
+#include "core/diag.h"
 #if KSTUFF_KELF_NO_TF
 #include <ps5/kernel.h>
 #include "uelf/shared_area.h"
@@ -27,7 +28,6 @@ static int status_copyout(uint64_t kaddr, void* dst, size_t len)
 #include <stdarg.h>
 #include <stdio.h>
 #include <time.h>
-#include "diag.h"
 #endif
 extern uint64_t kstuff_shared_area_kernel;
 #endif
