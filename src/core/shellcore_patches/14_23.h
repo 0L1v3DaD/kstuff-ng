@@ -59,9 +59,58 @@ static struct shellcore_patch shellcore_patches_1423_retail[] = {
 };
 
 static struct shellcore_patch shellcore_patches_1423_testkit[] = {
+    {0x83B200, "\xc3", 1}, // callback to sceRifManagerRegisterActivationCallback
+    {0x185E890, "\x31\xc0\xc3", 3}, // VR
+    {0x1862DB0, "\x31\xc0\xc3", 3}, // VR2 Update bypass
+    {0x6B282A, "\x66\x90", 2}, // getSceSysDirPath isDebuggerOrAppHomeLaunchedApp path
+    {0x83C79D, "\xeb\x42", 2}, // launch-context title ID; skip override to 0x83c7e1
+    {0xC0F6AA, "\xeb", 1}, // trophies
+    {0xBEBD63, "\xeb\x03", 2}, // disable game error message
+
+    // Allow ps4_nongame_mini launches through the three category checks.
+    {0x6E4A0D, "\xeb", 1}, // preLaunchCheck
+    {0x6E4CA2, "\xeb", 1}, // category check
+    {0x6E4F69, "\xeb", 1}, // workspace category check
+
+    {0x371A10, "\x90\xe9", 2}, // PS4 Disc Installer Patch 1
+    {0x371A8A, "\x90\xe9", 2}, // PS5 Disc Installer Patch 1
+    {0x371B8C, "\xeb", 1}, // PS4 PKG Installer Patch 1
+    {0x371C60, "\xeb", 1}, // PS5 PKG Installer Patch 1
+    {0x371E81, "\x90\xe9", 2}, // PS4 PKG Installer Patch 2
+    {0x371F92, "\x90\xe9", 2}, // PS5 PKG Installer Patch 2
+    {0x37244A, "\x90\xe9", 2}, // PS4 PKG Installer Patch 3
+    {0x3724DD, "\x90\xe9", 2}, // PS5 PKG Installer Patch 3
+    {0x7EC4D8, "\xeb", 1}, // PS4 PKG Installer Patch 4
+    {0x7F01B2, "\xeb", 1}, // PS5 PKG Installer Patch 4
+    {0x7F4550, "\x48\x31\xc0\xc3", 4}, // PKG Installer
 };
 
 static struct shellcore_patch shellcore_patches_1423_devkit[] = {
+    {0x83CC40, "\xc3", 1}, // callback to sceRifManagerRegisterActivationCallback
+
+    {0x1860330, "\x31\xc0\xc3", 3}, // VR
+    {0x1864850, "\x31\xc0\xc3", 3}, // VR2 Update bypass
+    {0x6B428A, "\x66\x90", 2}, // getSceSysDirPath isDebuggerOrAppHomeLaunchedApp path
+    {0x83E1DD, "\xeb\x42", 2}, // launch-context title ID; skip override to 0x83E221
+    {0xC1115A, "\xeb", 1}, // trophies
+    {0xBED813, "\xeb\x03", 2}, // disable game error message
+
+    // Allow ps4_nongame_mini launches through the three category checks.
+    {0x6E646D, "\xeb", 1}, // preLaunchCheck
+    {0x6E6702, "\xeb", 1}, // category check
+    {0x6E69C9, "\xeb", 1}, // workspace category check
+
+    {0x3733D0, "\x90\xe9", 2}, // PS4 Disc Installer Patch 1
+    {0x37344A, "\x90\xe9", 2}, // PS5 Disc Installer Patch 1
+    {0x37354C, "\xeb", 1}, // PS4 PKG Installer Patch 1
+    {0x373620, "\xeb", 1}, // PS5 PKG Installer Patch 1
+    {0x373841, "\x90\xe9", 2}, // PS4 PKG Installer Patch 2
+    {0x373952, "\x90\xe9", 2}, // PS5 PKG Installer Patch 2
+    {0x373E0A, "\x90\xe9", 2}, // PS4 PKG Installer Patch 3
+    {0x373E9D, "\x90\xe9", 2}, // PS5 PKG Installer Patch 3
+    {0x7EDF18, "\xeb", 1}, // PS4 PKG Installer Patch 4
+    {0x7F1BF2, "\xeb", 1}, // PS5 PKG Installer Patch 4
+    {0x7F5F90, "\x48\x31\xc0\xc3", 4}, // PKG Installer
 };
 
 #endif // SHELLCORE_PATCHES_14_23
