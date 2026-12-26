@@ -81,7 +81,7 @@ The **v1.05 release declares firmware support from 1.00 to 13.60**. DevKit and T
 | **Release firmware range** | 1.00 to 13.60, as stated in the release notes. |
 | **Console types** | Retail, DevKit, and TestKit paths are present. |
 | **Retail 1.05, 1.10, 1.11, 1.13** | The current source disables the FPKG/resume manager on these versions because their retail ShellCore hook sites are absent. Core firmware recognition alone does not imply FPKG availability. |
-| **14.xx** | Outside the declared release range. Standard builds cap FPKG support at 13.60 even though newer core offsets exist. |
+| **14.xx** | Needs its own payload, `kstuff-14xx.elf`. `kstuff.elf` is for 13.60 and below; neither file works in place of the other. |
 
 <details>
 <summary><strong>Developer note: the optional 14.xx build switch</strong></summary>
@@ -94,7 +94,7 @@ The Makefile exposes `FPKG_FW_14_PLUS`. It enables the **14.10**, **14.20**, **1
 
 On 14.xx the hypervisor does not return a kernel-mode `#DB`, so the normal
 debug-register / single-step paths cannot complete. This branch adds a no-TF
-KELF/UELF path. On this branch it is the default, so a plain `make -j"$(nproc)"` builds it:
+KELF/UELF path. It is the default, so a plain `make -j"$(nproc)"` builds a payload for 14.xx only:
 
 - `KSTUFF_KELF_NO_TF=1` builds the KELF trap/CR0 path using `savectx`/`resumectx`
   and ret-terminated gadgets instead of TF single-step.
@@ -112,11 +112,11 @@ KELF/UELF path. On this branch it is the default, so a plain `make -j"$(nproc)"`
   automatic under `KSTUFF_KELF_NO_TF`; no separate flag.
 - `KSTUFF_KLOGK` (on whenever P2 or P3 is) writes `kstuff-k:` event lines into the kernel log.
 
-To build for firmware that still has working single-step, turn the no-TF set off:
+To build for 13.60 and below, turn no-TF off; the other 14.xx switches follow it:
 
 ```sh
-make -j"$(nproc)" KSTUFF_KELF_NO_TF=0 KSTUFF_FPKG_P2=0 KSTUFF_FSELF_P3=0 \
-  KSTUFF_FSELF_P3_NOXO=0 FPKG_FW_14_PLUS=0
+make clean
+make -j"$(nproc)" KSTUFF_KELF_NO_TF=0
 ```
 
 Hardware-verified on a retail PS5 on firmware 14.10 with stock `elfldr`
