@@ -341,10 +341,8 @@ void handle_fself_trap(uint64_t* regs, uint32_t trapno)
         regs[RSP] += sizeof(fself_header_backup);
         regs[RIP] = *(uint64_t*)(fself_header_backup + sizeof(fself_header_backup) - 8);
     }
-#if KSTUFF_FSELF_P3
-    else if(trapno == FSELF_P3_TRAP_RETURN)
+    else if(NO_TF && trapno == FSELF_P3_TRAP_RETURN)
         fself_p3_handle_return(regs);
-#endif
 }
 
 
@@ -626,9 +624,8 @@ int try_handle_fself_trap(uint64_t* regs)
 #undef RETURN_FSELF_TRAP
 }
 
-#if KSTUFF_FSELF_P3
 /*
- * No-TF FSELF: every authmgr SAMU call is `sx_xlock(auth sm sx); mailbox;
+ * 14.xx FSELF: every authmgr SAMU call is `sx_xlock(auth sm sx); mailbox;
  * sx_xunlock`.  The free lock word carries KSTUFF_FSELF_P3_FREE, so each
  * acquirer faults in sx_xlock; UELF takes the lock itself (HELD), unwinds to
  * the caller and either emulates the call or runs the real mailbox under a
@@ -716,7 +713,6 @@ static const struct fself_p3_site s_p3_sites[] = {
 
 enum { FSELF_P3_SITES = sizeof(s_p3_sites) / sizeof(s_p3_sites[0]) };
 
-#if KSTUFF_KLOGK
 /* Same names as kstuff's relay ("kstuff-ng: DIAG P3 ev"), so kstuff-k lines read alike. */
 static const char* const s_p3_site_names[] = { "barrier", "finalize", "loadable", "verify", "segment", "block",
                                                "multi", "x400", "x401", "x600", "x601", "x700" };
@@ -757,7 +753,6 @@ static void fself_p3_klog_count(const uint64_t* counter, uint64_t n)
             return;
         }
 }
-#endif
 
 static int fself_p3_layout_ok(void)
 {
@@ -794,11 +789,7 @@ static void fself_p3_fail(uint64_t failure)
 
 static void fself_p3_count(uint64_t* counter)
 {
-#if KSTUFF_KLOGK
     fself_p3_klog_count(counter, __atomic_add_fetch(counter, 1, __ATOMIC_RELAXED));
-#else
-    __atomic_fetch_add(counter, 1, __ATOMIC_RELAXED);
-#endif
 }
 
 /* Trace outcomes; the relay (and kstuff-k) print them by name, in this order. */
@@ -818,7 +809,6 @@ enum {
 /* Site recorded for watchdog events that belong to no call site. */
 enum { FSELF_P3_SITE_NONE = 0xff };
 
-#if KSTUFF_KLOGK
 _Static_assert(sizeof(s_p3_outcome_names) / sizeof(s_p3_outcome_names[0]) == FSELF_P3_EV_COUNT,
                "one name per trace outcome");
 
@@ -826,7 +816,6 @@ static const char* fself_p3_site_name(uint8_t site)
 {
     return site < FSELF_P3_SITES ? s_p3_site_names[site] : "-";
 }
-#endif
 
 static void fself_p3_trace(uint8_t site, uint8_t outcome, uint32_t id, uint16_t count, uint32_t value)
 {
@@ -860,7 +849,6 @@ static void fself_p3_note_holder(uint64_t td, int index)
  * have nobody to wake them.  Each is counted once and traced, and the stuck age
  * keeps growing in the shared area for the relay.
  */
-#if KSTUFF_KLOGK
 /* kstuff-k line when a watchdog age reaches 1, 2, 4, 8 ... s, once however many CPUs see it: the relay is not scheduled during a game. */
 static int fself_p3_watch_due(uint64_t* logged, uint64_t age_ms)
 {
@@ -869,7 +857,6 @@ static int fself_p3_watch_due(uint64_t* logged, uint64_t age_ms)
     return age_s > last && klogk_sampled(age_s)
         && __atomic_compare_exchange_n(logged, &last, age_s, 0, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST);
 }
-#endif
 
 static void fself_p3_watchdog(uint64_t real)
 {
@@ -899,14 +886,12 @@ static void fself_p3_watchdog(uint64_t real)
             fself_p3_count(&p3->stuck_holds);
             fself_p3_trace((uint8_t)site, FSELF_P3_EV_STUCK, (uint32_t)td, 0, (uint32_t)age);
         }
-#if KSTUFF_KLOGK
         if(fself_p3_watch_due(&p3->stuck_logged_s, age))
             KLOGK(KLOGK_URGENT, "P3 watchdog stuck td=%lx site=%s age_ms=%lu word=%lx shadow=%lx holds=%lu",
                   __atomic_load_n(&p3->holder, __ATOMIC_RELAXED),
                   fself_p3_site_name((uint8_t)__atomic_load_n(&p3->holder_site, __ATOMIC_RELAXED)), age, real,
                   __atomic_load_n(&p3->shadow.word, __ATOMIC_RELAXED),
                   __atomic_load_n(&p3->stuck_holds, __ATOMIC_RELAXED));
-#endif
     }
     const uint64_t s = __atomic_load_n(&p3->shadow.word, __ATOMIC_RELAXED);
     uint64_t first = __atomic_load_n(&p3->strand_since, __ATOMIC_RELAXED);
@@ -936,12 +921,10 @@ static void fself_p3_watchdog(uint64_t real)
         fself_p3_count(&p3->strands);
         fself_p3_trace(FSELF_P3_SITE_NONE, FSELF_P3_EV_STRAND, 0, 0, (uint32_t)((now - first) / per_ms));
     }
-#if KSTUFF_KLOGK
     if(now - first > limit && fself_p3_watch_due(&p3->strand_logged_s, (now - first) / per_ms))
         KLOGK(KLOGK_URGENT, "P3 watchdog strand age_ms=%lu shadow=%lx word=%lx holder=%lx strands=%lu",
               (now - first) / per_ms, s, real, __atomic_load_n(&p3->holder, __ATOMIC_RELAXED),
               __atomic_load_n(&p3->strands, __ATOMIC_RELAXED));
-#endif
 }
 
 /* TSC calibration handshake with kstuff: it sets cal_req and enters UELF; the first entry that sees it stamps cal_tsc. */
@@ -1202,7 +1185,6 @@ static int fself_p3_call_mailbox(uint64_t* regs, int index, uint64_t td, uint64_
     regs[RIP] = (uint64_t)sceSblServiceMailbox;
     fself_p3_count(&shared_area.fself_p3.passthrough);
     // Every SAMU call kstuff lets through (signed modules, swapped FSELF verifyHeader): the last one before a hang names the site.
-#if KSTUFF_KLOGK
     uint64_t repeat = 0;
     if(!swapped)
     {
@@ -1216,7 +1198,6 @@ static int fself_p3_call_mailbox(uint64_t* regs, int index, uint64_t td, uint64_
     if(!repeat || klogk_sampled(repeat))
         KLOGK(swapped ? KLOGK_ROUTINE : KLOGK_BULK, "P3 %s mailbox%s td=%lx req=%lx repeat=%lu",
               s_p3_site_names[index], swapped ? " swapped" : "", td, request, repeat);
-#endif
     return 1;
 }
 
@@ -1834,6 +1815,5 @@ void fself_p3_handle_return(uint64_t* regs)
     else
         fself_p3_fail(FSELF_P3_FAIL_RETURN);
 }
-#endif
 
 #endif

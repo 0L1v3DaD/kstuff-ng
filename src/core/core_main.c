@@ -13,6 +13,7 @@
 #include <time.h>
 #include "r0gdb.h"
 #include "diag.h"
+#include "fw-mode.h"
 #include "offsets.h"
 #include "libkernel_getpid.h"
 #include "structs.h"
@@ -112,19 +113,13 @@ static void copyin_page_or_die(uint64_t dst, const uint64_t page[512])
 
 #define kmalloc my_kmalloc
 
-#if KSTUFF_KELF_NO_TF
-// Larger P2 UELF images likely overflow one 4 MiB block mid-install, so refill with smaller blocks and log each refill.
+// Start/end pairs: up to 16 blocks of 1 MiB on 14.xx, 4 blocks of 4 MiB below 14.00.
 static uint64_t mem_blocks[32];
-enum { KMALLOC_CHUNK_SIZE = 1 << 20 };
-#else
-static uint64_t mem_blocks[8];
-enum { KMALLOC_CHUNK_SIZE = 1 << 22 };
-#endif
-enum { KMALLOC_SLOTS = sizeof(mem_blocks) / sizeof(mem_blocks[0]) };
-#if KSTUFF_KELF_NO_TF
+// On 14.xx larger P2 UELF images likely overflow one 4 MiB block mid-install, so refill with smaller blocks and log each refill.
+#define KMALLOC_CHUNK_SIZE ((size_t)(kstuff_no_tf() ? 1 << 20 : 1 << 22))
+#define KMALLOC_SLOTS (kstuff_no_tf() ? 32 : 8)
 // Once the KELF #GP hook owns TSS IST3, r0gdb's int9 gate (also IST3) can no longer run kernel calls, so the pool can't grow.
 static int kmalloc_pool_frozen;
-#endif
 
 static size_t align_up(size_t value, size_t alignment)
 {
@@ -133,13 +128,11 @@ static size_t align_up(size_t value, size_t alignment)
 
 static void kmalloc_add_block(size_t min_size)
 {
-#if KSTUFF_KELF_NO_TF
     if(kmalloc_pool_frozen)
     {
         klog_printf("kstuff-ng: DIAG KB pool exhausted after IST3 handover (need 0x%lx)\n", (unsigned long)min_size);
         die();
     }
-#endif
     size_t block_size = align_up(min_size, 4096);
     if(block_size < KMALLOC_CHUNK_SIZE)
         block_size = KMALLOC_CHUNK_SIZE;
@@ -147,9 +140,10 @@ static void kmalloc_add_block(size_t min_size)
     {
         if(mem_blocks[i] || mem_blocks[i+1])
             continue;
-#if KSTUFF_KELF_NO_TF
-        klog_printf("kstuff-ng: DIAG KB add slot=%d size=0x%lx\n", i / 2, (unsigned long)block_size); diag_settle(60000);
-#endif
+        if(kstuff_no_tf())
+        {
+            klog_printf("kstuff-ng: DIAG KB add slot=%d size=0x%lx\n", i / 2, (unsigned long)block_size); diag_settle(60000);
+        }
         /* The kernel allocator uses M_NOWAIT. Do not spin forever if memory
          * pressure prevents this pool from being allocated. */
         for(int attempt = 0; attempt < 32 && !mem_blocks[i]; attempt++)
@@ -161,9 +155,10 @@ static void kmalloc_add_block(size_t min_size)
         if(!mem_blocks[i])
             die();
         mem_blocks[i+1] = mem_blocks[i] + block_size;
-#if KSTUFF_KELF_NO_TF
-        klog_printf("kstuff-ng: DIAG KB slot=%d -> 0x%lx\n", i / 2, (unsigned long)mem_blocks[i]); diag_settle(60000);
-#endif
+        if(kstuff_no_tf())
+        {
+            klog_printf("kstuff-ng: DIAG KB slot=%d -> 0x%lx\n", i / 2, (unsigned long)mem_blocks[i]); diag_settle(60000);
+        }
         return;
     }
     die();
@@ -578,7 +573,6 @@ int find_proc(const char* name)
     return -1;
 }
 
-#if KSTUFF_KELF_NO_TF
 // Kernel address of the UELF shared area, for main.c's probe relay.
 uint64_t kstuff_shared_area_kernel;
 
@@ -618,7 +612,6 @@ int kstuff_widen_max_prot(int pid, uint64_t addr, uint64_t len, int prot)
     }
     return 0;
 }
-#endif
 
 static uint64_t remote_syscall(int pid, int nr,
                                uint64_t arg0, uint64_t arg1,
@@ -626,16 +619,12 @@ static uint64_t remote_syscall(int pid, int nr,
                                uint64_t arg4, uint64_t arg5)
 {
     uint64_t args[6] = {arg0, arg1, arg2, arg3, arg4, arg5};
-#if KSTUFF_KELF_NO_TF
-    if(nr == SYS_mprotect)
+    if(kstuff_no_tf() && nr == SYS_mprotect)
         kstuff_widen_max_prot(pid, arg0, arg1, (int)arg2);
-#endif
     uint64_t ret = kekcall(pid, nr, (uint64_t)args, 0, 0, 0, KEKCALL_REMOTE_SYSCALL);
-#if KSTUFF_KELF_NO_TF
-    if(nr == SYS_mprotect && ret)
+    if(kstuff_no_tf() && nr == SYS_mprotect && ret)
         klog_printf("kstuff-ng: DIAG MP remote mprotect pid=%d addr=0x%lx prot=%d -> %ld\n",
             pid, (unsigned long)arg0, (int)arg2, (long)ret);
-#endif
     return ret;
 }
 
@@ -1740,14 +1729,12 @@ uint64_t bench(void)
 #define INT1_IST_INDEX 4
 #define INT3_IST_INDEX 7
 
-#if KSTUFF_KELF_NO_TF
 static volatile int kelf_test_traps;
 static void kelf_test_trap(int sig)
 {
     (void)sig;
     kelf_test_traps++;
 }
-#endif
 
 int core_main(void* ds, int a, int b, uintptr_t c, uintptr_t d)
 {
@@ -1891,9 +1878,8 @@ if (fwver < 0x1400) {
     else
         shared_area_kernel = comparison_table + 65536;
     kmemzero((void*)shared_area_kernel, SHARED_AREA_SIZE);
-#if KSTUFF_KELF_NO_TF
-    kstuff_shared_area_kernel = shared_area_kernel;
-#endif
+    if(kstuff_no_tf())
+        kstuff_shared_area_kernel = shared_area_kernel;
     const size_t shadow_size = KSTUFF_FPKG_RESUME_MAX_CONTEXTS
                             * KSTUFF_FPKG_RESUME_CONTEXT_SIZE;
     uint64_t shadow_kernel = (uint64_t)kmalloc(shadow_size);
@@ -1936,10 +1922,8 @@ if (fwver < 0x1400) {
         ".uelf_cr3"+zero,
         ".uelf_entry"+zero,
         ".fwver"+zero,
-#if KSTUFF_KELF_NO_TF
         "savectx_cr0"+zero,
         "resumectx_cr3"+zero,
-#endif
 #define KDATA_OFFSET(x) (#x)+zero,
 #define ABSOLUTE_OFFSET(x) (#x)+zero,
 #define OPTIONAL_KDATA_OFFSET(x) (#x)+zero,
@@ -1965,11 +1949,9 @@ if (fwver < 0x1400) {
         0x1235,                // .uelf_cr3
         0x1236,                // .uelf_entry
         fwver,                 // .fwver
-#if KSTUFF_KELF_NO_TF
-        // savectx/resumectx sit in the entry region whose layout matches across 14.xx.
+        // Only called on 14.xx, where the entry region holding savectx/resumectx has a matching layout.
         kdata_base - 0xa95c0d, // savectx_cr0
         kdata_base - 0xa95a28, // resumectx_cr3
-#endif
 #define KDATA_OFFSET(x) offsets.x,
 #define ABSOLUTE_OFFSET(x) offsets.x,
 #define OPTIONAL_KDATA_OFFSET(x) offsets.x,
@@ -2015,7 +1997,7 @@ if (fwver < 0x1400) {
         values[uelf_entry_idx] = (uintptr_t)uelf_entry - (uintptr_t)uelf_base[0] + uelf_virt_base;
         void* entry = 0;
         void* base[2] = {0};
-        char* kelf = load_kelf(kek, symbols, values, base, &entry, 0);
+        char* kelf = load_kelf(kstuff_no_tf() ? kek_notf : kek, symbols, values, base, &entry, 0);
         build_uelf_cr3(uelf_cr3, uelf_base, uelf_virt_base, dmem_virt_base,
                        shared_area_kernel, shared_area_user,
                        kernel_dmap, kernel_cr3);
@@ -2025,7 +2007,6 @@ if (fwver < 0x1400) {
     }
     klog_printf("kstuff-ng: DIAG H8 kelf/uelf built for all cpus; installing IDT/TSS hooks\n"); diag_settle(120000);
     load_stamp("per-cpu images built");
-#if KSTUFF_KELF_NO_TF
     // Sysent copies, the ShellCore sysentvec and later fpkg state are all allocated after the hooks go in; make sure one block holds them.
     {
         int room = 0;
@@ -2034,9 +2015,8 @@ if (fwver < 0x1400) {
                 room = 1;
         if(!room)
             kmalloc_add_block(KMALLOC_CHUNK_SIZE);
-        kmalloc_pool_frozen = 1;
+        kmalloc_pool_frozen = kstuff_no_tf();
     }
-#endif
     if(!r0gdb_rop_mode())
         r0gdb_wrmsr(0xc0000084, r0gdb_rdmsr(0xc0000084) | 0x100);
 
@@ -2086,8 +2066,8 @@ if (fwver < 0x1400) {
 #endif
     ); diag_settle(120000);
 
-#if KSTUFF_KELF_NO_TF
     // A user int3 goes through KELF (CR3 swaps) and UELF without touching the syscall-table hook, so it splits a KELF fault from a bad jmp_int3.
+    if(kstuff_no_tf())
     {
         struct sigaction trap_sa = {0};
         trap_sa.sa_handler = kelf_test_trap;
@@ -2096,35 +2076,22 @@ if (fwver < 0x1400) {
         __asm__ volatile("int3");
         klog_printf("kstuff-ng: DIAG H9b user int3 came back, SIGTRAP seen=%d\n", kelf_test_traps); diag_settle(120000);
     }
-#endif
 
     //kmemzero((char*)(IDT+16*1), 16);
 
 #ifdef USE_INT3_SYSCALL_HOOK
-#if KSTUFF_KELF_NO_TF
     // Every other hook arms kernel debug-register breakpoints, whose #DB never
     // comes back on 14.xx. Only the getppid kekcall gate and the mprotect
     // max_prot gate avoid debug registers.
-    static const int syscalls_to_hook_for_ps4[] = {
+    static const int syscalls_to_hook_no_tf[] = {
         SYS_getppid,
         SYS_mprotect
     };
-    static const int syscalls_to_hook_for_ps5[] = {
-        SYS_getppid,
-        SYS_mprotect
-    };
-#if KSTUFF_FPKG_P2
     // FPKG nmount arms the SblPfs:sx poison and its exit frame disarms it; neither touches a debug register.
     // ioctl is emulated in userland (npdrm verify/decrypt); its exit arms no debug register either.
-    static const int extra_syscalls_to_hook_for_shellcore[] = { SYS_getppid, SYS_nmount, SYS_unmount, SYS_ioctl };
-#else
-    static const int extra_syscalls_to_hook_for_shellcore[] = { SYS_getppid, SYS_ioctl };
-#endif
-    static const int num_syscalls_to_hook_for_ps4 = sizeof(syscalls_to_hook_for_ps4) / sizeof(syscalls_to_hook_for_ps4[0]);
-    static const int num_syscalls_to_hook_for_ps5 = sizeof(syscalls_to_hook_for_ps5) / sizeof(syscalls_to_hook_for_ps5[0]);
-    static const int num_extra_syscalls_to_hook_for_shellcore = sizeof(extra_syscalls_to_hook_for_shellcore) / sizeof(extra_syscalls_to_hook_for_shellcore[0]);
-#else
-    static const int syscalls_to_hook_for_ps4[] = {
+    static const int extra_syscalls_to_hook_for_shellcore_no_tf[] = { SYS_getppid, SYS_nmount, SYS_unmount, SYS_ioctl };
+
+    static const int syscalls_to_hook_for_ps4_tf[] = {
         SYS_execve,
         SYS_dynlib_load_prx,
         SYS_get_self_auth_info,
@@ -2132,9 +2099,8 @@ if (fwver < 0x1400) {
         SYS_getppid,
         SYS_mprotect
     };
-    static const int num_syscalls_to_hook_for_ps4 = sizeof(syscalls_to_hook_for_ps4) / sizeof(syscalls_to_hook_for_ps4[0]);
 
-    static const int syscalls_to_hook_for_ps5[] = {
+    static const int syscalls_to_hook_for_ps5_tf[] = {
         SYS_execve,
         SYS_dynlib_load_prx,
         SYS_get_self_auth_info,
@@ -2144,19 +2110,30 @@ if (fwver < 0x1400) {
         SYS_mprotect,
         SYS_mdbg_call
     };
-    static const int num_syscalls_to_hook_for_ps5 = sizeof(syscalls_to_hook_for_ps5) / sizeof(syscalls_to_hook_for_ps5[0]);
 
     // Package mount interception is scoped to ShellCore. The four public
     // sceFs*GamePkg/sceFs*PprPkg wrappers further gate the individual calls.
     // ioctl is likewise only used by ShellCore's npdrm hook.
     // TODO: handle npdrm hook in userland?
-    static const int extra_syscalls_to_hook_for_shellcore[] = {
+    static const int extra_syscalls_to_hook_for_shellcore_tf[] = {
         SYS_ioctl,
         SYS_nmount,
         SYS_unmount
     };
-    static const int num_extra_syscalls_to_hook_for_shellcore = sizeof(extra_syscalls_to_hook_for_shellcore) / sizeof(extra_syscalls_to_hook_for_shellcore[0]);
-#endif
+
+    const int* syscalls_to_hook_for_ps4 = syscalls_to_hook_for_ps4_tf;
+    const int* syscalls_to_hook_for_ps5 = syscalls_to_hook_for_ps5_tf;
+    const int* extra_syscalls_to_hook_for_shellcore = extra_syscalls_to_hook_for_shellcore_tf;
+    int num_syscalls_to_hook_for_ps4 = sizeof(syscalls_to_hook_for_ps4_tf) / sizeof(syscalls_to_hook_for_ps4_tf[0]);
+    int num_syscalls_to_hook_for_ps5 = sizeof(syscalls_to_hook_for_ps5_tf) / sizeof(syscalls_to_hook_for_ps5_tf[0]);
+    int num_extra_syscalls_to_hook_for_shellcore = sizeof(extra_syscalls_to_hook_for_shellcore_tf) / sizeof(extra_syscalls_to_hook_for_shellcore_tf[0]);
+    if(kstuff_no_tf())
+    {
+        syscalls_to_hook_for_ps4 = syscalls_to_hook_for_ps5 = syscalls_to_hook_no_tf;
+        num_syscalls_to_hook_for_ps4 = num_syscalls_to_hook_for_ps5 = sizeof(syscalls_to_hook_no_tf) / sizeof(syscalls_to_hook_no_tf[0]);
+        extra_syscalls_to_hook_for_shellcore = extra_syscalls_to_hook_for_shellcore_no_tf;
+        num_extra_syscalls_to_hook_for_shellcore = sizeof(extra_syscalls_to_hook_for_shellcore_no_tf) / sizeof(extra_syscalls_to_hook_for_shellcore_no_tf[0]);
+    }
 
     int ps4_sv_table_size = ((int)kread8(offsets.sysentvec_ps4)) * sizeof(struct sysent);
     int ps5_sv_table_size = ((int)kread8(offsets.sysentvec)) * sizeof(struct sysent);
@@ -2248,9 +2225,9 @@ if (fwver < 0x1400) {
     copyin(offsets.sysentvec + 14, &(const uint16_t[1]){0xdeb7}, 2); //native sysentvec
     copyin(offsets.sysentvec_ps4 + 14, &(const uint16_t[1]){0xdeb7}, 2); //ps4 sysentvec
 #endif
-#if KSTUFF_KELF_NO_TF
+    if(kstuff_no_tf())
     {
-        // no-TF now has a ret-terminated CR0/FPU chain (the same one verifySuperBlock's key derivation already uses), so the FPKG crypto #GP hook can be armed here too.
+        // 14.xx has a ret-terminated CR0/FPU chain (the same one verifySuperBlock's key derivation already uses), so the FPKG crypto #GP hook can be armed here too.
         uint64_t xts_slot = offsets.crypt_singleton_array + 11*8 + 2*8;
         uint64_t hmac_slot = offsets.crypt_singleton_array + 11*8 + 9*8;
         uint64_t xts = kread8(xts_slot);
@@ -2268,11 +2245,12 @@ if (fwver < 0x1400) {
                         (unsigned long)xts, (unsigned long)hmac);
         diag_settle(120000);
     }
-#else
-    copyin(offsets.crypt_singleton_array + 11*8 + 2*8 + 6, &(const uint16_t[1]){0xdeb7}, 2); //crypt xts
-    copyin(offsets.crypt_singleton_array + 11*8 + 9*8 + 6, &(const uint16_t[1]){0xdeb7}, 2); //crypt hmac
-    klog_printf("kstuff-ng: DIAG H15 crypt singletons poisoned (#GP hooks live)\n"); diag_settle(120000);
-#endif
+    else
+    {
+        copyin(offsets.crypt_singleton_array + 11*8 + 2*8 + 6, &(const uint16_t[1]){0xdeb7}, 2); //crypt xts
+        copyin(offsets.crypt_singleton_array + 11*8 + 9*8 + 6, &(const uint16_t[1]){0xdeb7}, 2); //crypt hmac
+        klog_printf("kstuff-ng: DIAG H15 crypt singletons poisoned (#GP hooks live)\n"); diag_settle(120000);
+    }
 
     // Restore the regular SIGTRAP handler after r0gdb tracing.
     struct sigaction sa;
@@ -2305,12 +2283,11 @@ if (fwver < 0x1400) {
                                sceKernelIsTestKit() ? "Testkit" : 
                                "Retail";
 
-#if KSTUFF_KELF_NO_TF
+    if(kstuff_no_tf())
     {
         // SblPfs:sx guards every PFS key call (verifyImage, SetKeys, ClearKey); same .data offset on 14.00 and 14.22.
         uint64_t lock = kdata_base + 0x2091250;
         uint64_t word = kread8(lock + 0x18);
-        uint64_t poison = KSTUFF_GP_PROBE_POISON;
         uint64_t gp_lock = shared_area_kernel + __builtin_offsetof(struct shared_area_layout, gp_probe.lock);
         // The offset comes from the 14.00 dump; on a firmware with a different .data layout this word belongs to something else, so prove it is the adaptive "SblPfs:sx".
         uint64_t name = kread8(lock);
@@ -2325,9 +2302,7 @@ if (fwver < 0x1400) {
                 (unsigned long)name, (unsigned long)word);
             lock = 0;
         }
-#if KSTUFF_FPKG_P2
         // P2 plants the poison only while an FPKG nmount is in flight, so just publish the lock to UELF.
-        (void)poison;
         if(lock && copyin(gp_lock, &lock, 8) == 8)
             klog_printf("kstuff-ng: DIAG FPKG P2 lock SblPfs:sx 0x%lx (armed per nmount)\n", (unsigned long)lock);
         else
@@ -2357,14 +2332,8 @@ if (fwver < 0x1400) {
                         (unsigned long)kread8(kms + 0xa0), (unsigned long)kread8(kms + 0xa8));
         else
             klog_printf("kstuff-ng: DIAG FPKG P2 index lock not found; get/put index hooks off\n");
-#else
-        if(lock && word == 1 && copyin(gp_lock, &lock, 8) == 8 && copyin(lock + 0x18, &poison, 8) == 8)
-            klog_printf("kstuff-ng: DIAG GP probe armed on SblPfs:sx 0x%lx\n", (unsigned long)lock);
-        else
-            klog_printf("kstuff-ng: DIAG GP probe not armed (word=0x%lx)\n", (unsigned long)word);
-#endif
     }
-#if KSTUFF_FSELF_P3
+    if(kstuff_no_tf())
     {
         // "auth sm sx" brackets every authmgr SAMU call; same .data offset on 14.00 and 14.22, so prove name and class before UELF trusts it.
         uint64_t lock = kdata_base + 0x20a4648;
@@ -2426,8 +2395,7 @@ if (fwver < 0x1400) {
             klog_printf("kstuff-ng: DIAG FSELF P3 auth sm sx not found at kdata+0x20a4648 (name=0x%lx word=0x%lx handle=0x%lx); FSELF hooks off\n",
                         (unsigned long)name, (unsigned long)word, (unsigned long)handle);
     }
-#endif
-#if KSTUFF_KLOGK
+    if(kstuff_no_tf())
     {
         // kern.msgbuf is Sony's "nanobug:PRIVLOG" ring in kdata .bss, not msgbufp (14.22 sysctl 0x806ba270 -> 0x809c02f0, appender
         // 0x809bfda0); its offsets are the same in the 14.00 .data dump.  Each check sets its own bit so a refusal says which
@@ -2485,8 +2453,6 @@ if (fwver < 0x1400) {
                         (unsigned int)fail, (unsigned long)name, (unsigned long)flags, (unsigned long)owner,
                         (unsigned long)meta, (unsigned long)wrap, (unsigned long)total, (unsigned long)recidx);
     }
-#endif
-#endif
     notify("Welcome To Kstuff NG 1.06\nPlayStation 5 FW: %x.%02x (%s)\nBy EchoStretch, Drakmor, Pharaoh2k, Mart, ArkSama and Fuuko",
            (unsigned int)(fwver >> 8), (unsigned int)(fwver & 0xFF), console_type);
     return 0;

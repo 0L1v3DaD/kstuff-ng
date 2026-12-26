@@ -1,17 +1,21 @@
 
+#include <fcntl.h>
+#include <stdarg.h>
 #include <stdint.h>
+#include <stdio.h>
 #include <string.h>
+#include <time.h>
 #include <pthread.h>
 #include <unistd.h>
 #include <ps5/payload.h>
+#include <ps5/kernel.h>
 #include <ps5/klog.h>
 
 #include "../include/r0gdb-bootstrap.h"
 #include "fpkg/fpkg_manager.h"
 #include "shellui_patch.h"
 #include "core/diag.h"
-#if KSTUFF_KELF_NO_TF
-#include <ps5/kernel.h>
+#include "fw-mode.h"
 #include "uelf/shared_area.h"
 #include "krw_lock.h"
 
@@ -23,16 +27,8 @@ static int status_copyout(uint64_t kaddr, void* dst, size_t len)
     kstuff_krw_unlock();
     return rc;
 }
-#if KSTUFF_FSELF_P3
-#include <fcntl.h>
-#include <stdarg.h>
-#include <stdio.h>
-#include <time.h>
-#endif
 extern uint64_t kstuff_shared_area_kernel;
-#endif
 
-#if KSTUFF_FSELF_P3
 /* klog_printf from this process blocks while a game is in the foreground, so the relay loop only queues lines.
    A klog thread and a file thread each drain their own queue; a panic still leaves the synced file. */
 struct p3_queue
@@ -185,13 +181,6 @@ static void* p3_writer(void* arg)
     return 0;
 }
 
-#define DIAG_PRINTF p3_relay
-#else
-#define DIAG_PRINTF klog_printf
-#define P3_STAGE(s) ((void)0)
-#endif
-
-#if KSTUFF_FSELF_P3
 /* Prints trace events written since `*seen`; returns whether any were new. */
 static int p3_drain_trace(const struct kstuff_fself_p3* p3, uint64_t* seen)
 {
@@ -217,11 +206,9 @@ static int p3_drain_trace(const struct kstuff_fself_p3* p3, uint64_t* seen)
     }
     return 1;
 }
-#endif
 
 int core_main(void* ds, int a, int b, uintptr_t c, uintptr_t d);
 
-#if KSTUFF_FPKG_P2
 /* 14.22 sleepq_add stores td_wchan at +0xf8 and td_wmesg at +0x100; sx/mtx spin loops read td_state at +0x400 (4 = running). [INFERENCE] same on 14.00. */
 enum { TD_WCHAN = 0xf8, TD_WMESG = 0x100, TD_STATE = 0x400 };
 
@@ -255,7 +242,7 @@ static void relay_p2_scopes(uint64_t kdata_base, struct p2_scope_seen* seen)
         if(wmesg >= kdata_base && wmesg < kdata_base + 0x2800000
         && !status_copyout(wmesg, raw, sizeof(raw) - 1))
             memcpy(name, raw, sizeof(name));
-        DIAG_PRINTF("kstuff-ng: DIAG P2 scope[%d] td=0x%lx state=0x%lx p2=0x%lx tdstate=%u wchan=0x%lx wmesg=%s\n",
+        p3_relay("kstuff-ng: DIAG P2 scope[%d] td=0x%lx state=0x%lx p2=0x%lx tdstate=%u wchan=0x%lx wmesg=%s\n",
             i, (unsigned long)td, (unsigned long)scopes[i].state, (unsigned long)scopes[i].p2_armed,
             td_state, (unsigned long)wchan, name);
     }
@@ -267,7 +254,6 @@ static int is_p2_poisoned_word(uint64_t word)
     return owner == KSTUFF_GP_PROBE_POISON || owner == KSTUFF_IDX_LOCK_POISON
         || owner == KSTUFF_IDX_LOCK_HELD;
 }
-#endif
 
 int patch_app_db(void);
 
@@ -350,9 +336,11 @@ int main(void)
     }
 
     /* The SDK unloads payload code when main returns. Both workers live here. */
-#if KSTUFF_KELF_NO_TF
-    // UELF can't klog, so relay the lock-owner probe record from the shared area.
-#if KSTUFF_FPKG_P2
+    if(!kstuff_no_tf())
+        for(;;)
+            sleep(1);
+
+    // 14.xx: UELF can't klog, so relay the lock-owner probe record from the shared area.
     uint64_t p2_seen[4] = {0};
     uint64_t idx_seen[5] = {0};
     struct kstuff_fpkg_p2_clear_stats clear_seen = {0};
@@ -361,8 +349,6 @@ int main(void)
     uint64_t cleanup_seen[3] = {0};
     struct p2_scope_seen scope_seen[SHARED_FPKG_SCOPE_SLOTS] = {0};
     const uint64_t kdata_base = args->kdata_base_addr;
-#endif
-#if KSTUFF_FSELF_P3
     uint64_t p3_lock_seen[10] = {0};
     uint64_t p3_watch_seen[5] = {0};
     uint64_t p3_fself_seen[15] = {0};
@@ -383,23 +369,16 @@ int main(void)
     // Proves the relay itself kept running through a game session; a gap here means the thread was not scheduled.
     enum { P3_ALIVE_MS = 5000 };
     uint64_t p3_last_alive_ms = 0;
-#endif
-#if KSTUFF_KLOGK
     // state, busy, bad, rate, lines/256 last printed: drops are the counters to read when kstuff-k: #n numbers skip.
     uint64_t klogk_seen[5] = {0};
-#endif
     for(uint64_t seen = 0;;)
     {
-#if KSTUFF_FSELF_P3
         s_p3_iter++;
         P3_STAGE(P3_ST_TOP);
         const uint64_t p3_ms = p3_now_ms();
         const int p3_full_pass = p3_ms - p3_last_full_ms >= P3_FULL_PASS_MS;
         if(p3_full_pass)
             p3_last_full_ms = p3_ms;
-#else
-        const int p3_full_pass = 1;
-#endif
         P3_STAGE(P3_ST_PROBE);
         struct kstuff_gp_probe probe;
         int have_probe = p3_full_pass && kstuff_shared_area_kernel
@@ -408,14 +387,13 @@ int main(void)
         if(have_probe && probe.seq != seen)
         {
             seen = probe.seq;
-            DIAG_PRINTF("kstuff-ng: DIAG GP hit rip=0x%lx reg=%lu rbx=0x%lx rbp=0x%lx rsp=0x%lx td=0x%lx\n",
+            p3_relay("kstuff-ng: DIAG GP hit rip=0x%lx reg=%lu rbx=0x%lx rbp=0x%lx rsp=0x%lx td=0x%lx\n",
                 (unsigned long)probe.rip, (unsigned long)probe.reg, (unsigned long)probe.rbx,
                 (unsigned long)probe.rbp, (unsigned long)probe.rsp, (unsigned long)probe.thread);
-            DIAG_PRINTF("kstuff-ng: DIAG GP ret 0x%lx 0x%lx 0x%lx 0x%lx 0x%lx 0x%lx\n",
+            p3_relay("kstuff-ng: DIAG GP ret 0x%lx 0x%lx 0x%lx 0x%lx 0x%lx 0x%lx\n",
                 (unsigned long)probe.ret[0], (unsigned long)probe.ret[1], (unsigned long)probe.ret[2],
                 (unsigned long)probe.ret[3], (unsigned long)probe.ret[4], (unsigned long)probe.ret[5]);
         }
-#if KSTUFF_FPKG_P2
         if(have_probe
         && (probe.p2_hijacks != p2_seen[0] || probe.p2_emulated != p2_seen[1]
          || probe.p2_last_failure != p2_seen[2] || probe.armed != p2_seen[3]))
@@ -424,7 +402,7 @@ int main(void)
             p2_seen[1] = probe.p2_emulated;
             p2_seen[2] = probe.p2_last_failure;
             p2_seen[3] = probe.armed;
-            DIAG_PRINTF("kstuff-ng: DIAG P2 armed=%lu hijacks=%lu pending=%lu emulated=%lu last_fail=0x%lx\n",
+            p3_relay("kstuff-ng: DIAG P2 armed=%lu hijacks=%lu pending=%lu emulated=%lu last_fail=0x%lx\n",
                 (unsigned long)probe.armed, (unsigned long)probe.p2_hijacks, (unsigned long)probe.p2_pending,
                 (unsigned long)probe.p2_emulated, (unsigned long)probe.p2_last_failure);
         }
@@ -438,7 +416,7 @@ int main(void)
             idx_seen[2] = probe.idx_emulated;
             idx_seen[3] = probe.idx_rereserved;
             idx_seen[4] = probe.idx_last_failure;
-            DIAG_PRINTF("kstuff-ng: DIAG P2 idx reserved=0x%lx gp_hits=%lu emulated=%lu rereserved=%lu last_fail=0x%lx\n",
+            p3_relay("kstuff-ng: DIAG P2 idx reserved=0x%lx gp_hits=%lu emulated=%lu rereserved=%lu last_fail=0x%lx\n",
                 (unsigned long)probe.idx_reserved, (unsigned long)probe.idx_gp_hits,
                 (unsigned long)probe.idx_emulated, (unsigned long)probe.idx_rereserved,
                 (unsigned long)probe.idx_last_failure);
@@ -451,7 +429,7 @@ int main(void)
         && (clear.emulated != clear_seen.emulated || clear.stock != clear_seen.stock))
         {
             clear_seen = clear;
-            DIAG_PRINTF("kstuff-ng: DIAG P2 clear emulated=%lu stock=%lu\n",
+            p3_relay("kstuff-ng: DIAG P2 clear emulated=%lu stock=%lu\n",
                 (unsigned long)clear.emulated, (unsigned long)clear.stock);
         }
         if(have_probe
@@ -464,7 +442,7 @@ int main(void)
             life_seen[2] = probe.exit_hooks;
             life_seen[3] = probe.armed;
             life_seen[4] = probe.idx_armed;
-            DIAG_PRINTF("kstuff-ng: DIAG P2 life arm=%lu disarm=%lu exit=%lu sbl_armed=%lu kms_armed=%lu\n",
+            p3_relay("kstuff-ng: DIAG P2 life arm=%lu disarm=%lu exit=%lu sbl_armed=%lu kms_armed=%lu\n",
                 (unsigned long)probe.arm_calls, (unsigned long)probe.disarm_calls,
                 (unsigned long)probe.exit_hooks, (unsigned long)probe.armed,
                 (unsigned long)probe.idx_armed);
@@ -489,7 +467,7 @@ int main(void)
             lock_seen[4] = probe.heals;
             lock_seen[5] = words[0];
             lock_seen[6] = words[1];
-            DIAG_PRINTF("kstuff-ng: DIAG P2 locks sbl_gp=%lu sbl_foreign=%lu kms_gp=%lu kms_foreign=%lu heals=%lu sbl_word=0x%lx kms_word=0x%lx\n",
+            p3_relay("kstuff-ng: DIAG P2 locks sbl_gp=%lu sbl_foreign=%lu kms_gp=%lu kms_foreign=%lu heals=%lu sbl_word=0x%lx kms_word=0x%lx\n",
                 (unsigned long)probe.sbl_gp_hits, (unsigned long)probe.sbl_foreign,
                 (unsigned long)probe.idx_gp_hits, (unsigned long)probe.idx_foreign,
                 (unsigned long)probe.heals, (unsigned long)words[0], (unsigned long)words[1]);
@@ -501,15 +479,13 @@ int main(void)
             cleanup_seen[0] = probe.cleanup_planted;
             cleanup_seen[1] = probe.cleanup_emulated;
             cleanup_seen[2] = probe.cleanup_last_failure;
-            DIAG_PRINTF("kstuff-ng: DIAG P2 cleanup planted=%lu emulated=%lu last_fail=0x%lx\n",
+            p3_relay("kstuff-ng: DIAG P2 cleanup planted=%lu emulated=%lu last_fail=0x%lx\n",
                 (unsigned long)probe.cleanup_planted, (unsigned long)probe.cleanup_emulated,
                 (unsigned long)probe.cleanup_last_failure);
         }
         P3_STAGE(P3_ST_SCOPES);
         if(kstuff_shared_area_kernel && p3_full_pass)
             relay_p2_scopes(kdata_base, scope_seen);
-#endif
-#if KSTUFF_KLOGK
         struct kstuff_klogk klogk;
         if(p3_full_pass && kstuff_shared_area_kernel
         && !status_copyout(kstuff_shared_area_kernel + __builtin_offsetof(struct shared_area_layout, klogk),
@@ -522,13 +498,11 @@ int main(void)
             klogk_seen[2] = klogk.bad;
             klogk_seen[3] = klogk.rate;
             klogk_seen[4] = klogk.lines >> 8;
-            DIAG_PRINTF("kstuff-ng: DIAG klogk state=%lu refused=0x%lx seq=%lu lines=%lu busy=%lu rate=%lu bad=%lu\n",
+            p3_relay("kstuff-ng: DIAG klogk state=%lu refused=0x%lx seq=%lu lines=%lu busy=%lu rate=%lu bad=%lu\n",
                 (unsigned long)klogk.state, (unsigned long)klogk.refused, (unsigned long)klogk.seq,
                 (unsigned long)klogk.lines, (unsigned long)klogk.busy, (unsigned long)klogk.rate,
                 (unsigned long)klogk.bad);
         }
-#endif
-#if KSTUFF_FSELF_P3
         P3_STAGE(P3_ST_P3COPY);
         struct kstuff_fself_p3 p3;
         const int have_p3 = kstuff_shared_area_kernel
@@ -626,12 +600,5 @@ int main(void)
         (void)getppid();
         P3_STAGE(P3_ST_SLEEP);
         usleep(p3_ms - p3_last_event_ms < P3_FAST_MS ? P3_FAST_POLL_US : P3_POLL_US);
-#else
-        sleep(1);
-#endif
     }
-#else
-    for(;;)
-        sleep(1);
-#endif
 }

@@ -337,10 +337,8 @@ static int enter_fpkg_scope(uint64_t td, uint64_t kind)
     return EBUSY;
 }
 
-#if KSTUFF_FPKG_P2
 static void fpkg_p2_release_scope(struct kstuff_fpkg_scope* scope);
 static struct kstuff_fpkg_scope* fpkg_p2_scope_slot(uint64_t td);
-#endif
 
 static int leave_fpkg_scope(uint64_t td, uint64_t kind)
 {
@@ -368,10 +366,9 @@ static int leave_fpkg_scope(uint64_t td, uint64_t kind)
                                             __ATOMIC_ACQ_REL,
                                             __ATOMIC_ACQUIRE))
                 continue;
-#if KSTUFF_FPKG_P2
             // Bounds every arm by the ShellCore call that made it, even if a syscall exit hook was lost.
-            fpkg_p2_release_scope(slot);
-#endif
+            if(NO_TF)
+                fpkg_p2_release_scope(slot);
             __atomic_store_n(&slot->td, 0, __ATOMIC_RELEASE);
             return 0;
         }
@@ -379,7 +376,6 @@ static int leave_fpkg_scope(uint64_t td, uint64_t kind)
     return EPERM;
 }
 
-#if KSTUFF_FPKG_P2
 /*
  * ShellCore's failed-launch cleanup unmounts the game outside its wrappers, or
  * inside the mount wrapper.  Stock ClearKey rejects kstuff's handles, and the
@@ -400,7 +396,6 @@ static uint64_t fpkg_p2_unscoped_unmount(uint64_t td, uint64_t kind)
     __atomic_fetch_or(&fpkg_p2_scope_slot(td)->state, FPKG_SCOPE_TEMP, __ATOMIC_ACQ_REL);
     return kind;
 }
-#endif
 
 int current_fpkg_syscall_scope(int is_nmount, int* is_fpkg)
 {
@@ -413,13 +408,11 @@ int current_fpkg_syscall_scope(int is_nmount, int* is_fpkg)
                 || kind == KSTUFF_FPKG_SCOPE_FPKG_MOUNT)
                 : (kind == KSTUFF_FPKG_SCOPE_GAME_UNMOUNT
                 || kind == KSTUFF_FPKG_SCOPE_FPKG_UNMOUNT);
-#if KSTUFF_FPKG_P2
-    if(!allowed && !is_nmount)
+    if(NO_TF && !allowed && !is_nmount)
     {
         kind = fpkg_p2_unscoped_unmount(td, kind);
         allowed = kind != 0;
     }
-#endif
     if(!allowed)
         return 0;
     if(is_fpkg)
@@ -1244,7 +1237,6 @@ static inline uint64_t rdtsc(void)
 }
 */
 
-#if KSTUFF_KLOGK
 static void klogk_crypto_fail(const char* why, const uint64_t msg_data[CRYPTO_MESSAGE_DATA_QWORDS])
 {
     KLOGK(KLOGK_URGENT, "crypto %s op=%lx handle=%x src=%lx dst=%lx len=%lx pos=%lx keys=%lx",
@@ -1259,7 +1251,6 @@ static int is_dead_fake_key_message(const uint64_t msg_data[CRYPTO_MESSAGE_DATA_
     return (is_xts_message(msg_data) && HANDLE_TO_IDX(msg_data[5]) >= 0)
         || (is_hmac_message(msg_data) && HANDLE_TO_IDX(msg_data[20]) >= 0);
 }
-#endif
 
 static int handle_crypto_request(uint64_t* regs)
 {
@@ -1294,10 +1285,8 @@ static int handle_crypto_request(uint64_t* regs)
 
         uint8_t key[32];
         struct crypto_message_info msg_info = inspect_crypto_message(msg_data, key);
-#if KSTUFF_KLOGK
-        if(msg_info.kind == CRYPTO_MESSAGE_OTHER && is_dead_fake_key_message(msg_data))
+        if(NO_TF && msg_info.kind == CRYPTO_MESSAGE_OTHER && is_dead_fake_key_message(msg_data))
             klogk_crypto_fail("rejected fake handle", msg_data);
-#endif
         METRIC_INC(crypto_messages_total);
         if(msg_info.kind == CRYPTO_MESSAGE_XTS)
             METRIC_INC(crypto_messages_xts);
@@ -1337,9 +1326,8 @@ static int handle_crypto_request(uint64_t* regs)
             if (status)
             {
                 total_status = status;
-#if KSTUFF_KLOGK
-                klogk_crypto_fail(msg_info.kind == CRYPTO_MESSAGE_XTS ? "xts failed" : "hmac failed", msg_data);
-#endif
+                if(NO_TF)
+                    klogk_crypto_fail(msg_info.kind == CRYPTO_MESSAGE_XTS ? "xts failed" : "hmac failed", msg_data);
             }
         }
         msg = result.next_msg;
@@ -1923,7 +1911,6 @@ int try_handle_fpkg_mailbox(uint64_t* regs, uint64_t lr)
     return 1;
 }
 
-#if KSTUFF_FPKG_P2
 enum {
     /* 14.22 verifyImage: `call sx_xlock` returns to 0x8048ec8e, the mailbox call to 0x8048ee44; the low region is identical on 14.00. */
     FPKG_P2_LOCK_RETURN_DELTA = 0x1b6,
@@ -2376,8 +2363,8 @@ static uint64_t fpkg_p2_find_return_slot(const uint64_t* regs,
  * wakes the a53io worker and sleeps on ctx with no timeout.  The worker
  * (0x80580e4f) exits, waking cleanup, only once ctx+0x38 == -1.  A53 rejects
  * the synthetic 0xfe/0xff with -40, so stock cleanup sleeps forever: the
- * unmount never returns and ShellCore's launch queue stays wedged.  The DR
- * build faked both puts; here cleanup's ctx-mutex lock right after the puts
+ * unmount never returns and ShellCore's launch queue stays wedged.  Below
+ * 14.00 the debug registers fake both puts; here cleanup's ctx-mutex lock right after the puts
  * (call returns at +0x19c) faults on a poison planted at ClearKey time and
  * the -1 stores are done there.
  */
@@ -3159,7 +3146,6 @@ int try_handle_fpkg_p2_return(uint64_t* regs)
           failure ? "failed" : "emulated", td, failure);
     return 1;
 }
-#endif
 
 void handle_fpkg_trap(uint64_t* regs, uint32_t trapno)
 {
@@ -3183,10 +3169,8 @@ void handle_fpkg_trap(uint64_t* regs, uint32_t trapno)
 
 void handle_fpkg_syscall(uint64_t* regs, int is_nmount, int is_fpkg)
 {
-#if KSTUFF_KELF_NO_TF
     // A DR write raises #SX on 14.xx, so the only per-syscall work left is arming the lock poisons (nmount) or re-reserving indices (unmount).
-#if KSTUFF_FPKG_P2
-    if(is_nmount)
+    if(NO_TF && is_nmount)
     {
         struct kstuff_fpkg_scope* scope = fpkg_p2_current_scope();
         if(is_fpkg && current_fpkg_plaintext_session_pending())
@@ -3197,13 +3181,14 @@ void handle_fpkg_syscall(uint64_t* regs, int is_nmount, int is_fpkg)
         }
         else if(!is_fpkg)
         {
-            // GAME_MOUNT: no-TF verifySuperBlock emulation via the SblPfs:sx lock return.
+            // GAME_MOUNT: verifySuperBlock emulation via the SblPfs:sx lock return.
             if(fpkg_p2_arm(scope, FPKG_P2_LOCK_SBL)
             && start_syscall_with_exit_hook(regs, SYSCALL_EXIT_FPKG_P2_DISARM))
                 fpkg_p2_release_scope(scope);
         }
+        return;
     }
-    else
+    if(NO_TF)
     {
         struct kstuff_fpkg_scope* scope = fpkg_p2_current_scope();
         uint64_t exit_flags = 0;
@@ -3220,13 +3205,8 @@ void handle_fpkg_syscall(uint64_t* regs, int is_nmount, int is_fpkg)
         if(exit_flags && start_syscall_with_exit_hook(regs, exit_flags)
         && (exit_flags & SYSCALL_EXIT_FPKG_P2_DISARM))
             fpkg_p2_finish_syscall(scope);
+        return;
     }
-#else
-    (void)regs;
-    (void)is_nmount;
-    (void)is_fpkg;
-#endif
-#else
     uint64_t dbgregs_for_fpkg[6] = {
         (uint64_t)sceSblServiceMailbox, 0, 0, 0,
         0, 0x401
@@ -3267,5 +3247,4 @@ void handle_fpkg_syscall(uint64_t* regs, int is_nmount, int is_fpkg)
         dbgregs_for_fpkg[5] = 0x455; /* local DR0..DR3 + reserved bit 10 */
     }
     start_syscall_with_dbgregs(regs, dbgregs_for_fpkg);
-#endif
 }

@@ -3,8 +3,6 @@
 #include "klogk.h"
 #include "utils.h"
 
-#if KSTUFF_KLOGK
-
 /*
  * Appends "kstuff-k: #<seq> t=<tsc>>20> <text>\n" to Sony's "nanobug:PRIVLOG"
  * ring, the buffer kern.msgbuf returns (14.22 sysctl 0xffffffff806ba270 ->
@@ -387,5 +385,3 @@ void klogk(int cls, const char* fmt, ...)
     line.text[line.len++] = '\n';
     klogk_write(&line);
 }
-
-#endif

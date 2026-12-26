@@ -43,7 +43,7 @@ kstuff-ng provides kernel and shell patches for **fake packages (FPKGs)** and **
 ## Getting started
 
 1. **Check compatibility.** Confirm your console firmware and loader are suitable for the release you intend to use.
-2. **Download the payload for your firmware** from the [latest release](https://github.com/EchoStretch/kstuff-ng/releases/latest): **`kstuff.elf`** for 13.60 and below, or **`kstuff-14xx.elf`** for 14.xx. Each has a matching `.sha256` file.
+2. **Download `kstuff.elf`** from the [latest release](https://github.com/EchoStretch/kstuff-ng/releases/latest), along with its `.sha256` file. From the release after v1.06, this one file covers 1.00 to 14.42 and detects the firmware when loaded. Release v1.06 itself shipped two files: `kstuff.elf` for 13.60 and below, and `kstuff-14xx.elf` for 14.xx.
 3. **Load the payload.** Use your existing exploit's compatible ELF-loading workflow to launch the downloaded ELF.
 4. **Wait for FPKG readiness.** Allow patch installation to finish before launching an FPKG. The success notification begins with **`FPKG patch installed successfully`** and can include the successful attempt numbers.
 
@@ -74,50 +74,41 @@ Compare the calculated hash with the first field in the accompanying `kstuff.elf
 
 ## Compatibility
 
-The **v1.06 release declares firmware support from 1.00 to 14.42**, split across two payloads. DevKit and TestKit support was added in v1.02. Compatibility still depends on the exact firmware, console type, and available exploit/loader. Consult the selected release's notes for build-specific changes and reported testing.
+The **v1.06 release declares firmware support from 1.00 to 14.42**. DevKit and TestKit support was added in v1.02. Compatibility still depends on the exact firmware, console type, and available exploit/loader. Consult the selected release's notes for build-specific changes and reported testing.
 
 | Scope | Status |
 | :--- | :--- |
 | **Release firmware range** | 1.00 to 14.42, as stated in the release notes. |
 | **Console types** | Retail, DevKit, and TestKit paths are present. |
 | **Retail 1.05, 1.10, 1.11, 1.13** | The current source disables the FPKG/resume manager on these versions because their retail ShellCore hook sites are absent. Core firmware recognition alone does not imply FPKG availability. |
-| **14.xx** | 14.00, 14.10, 14.20, 14.22, 14.23, 14.40 and 14.42. Needs its own payload, `kstuff-14xx.elf`. `kstuff.elf` is for 13.60 and below; neither file works in place of the other. 14.00 and 14.10 have had the most testing. |
+| **14.xx** | 14.00, 14.10, 14.20, 14.22, 14.23, 14.40 and 14.42. Uses the same `kstuff.elf`, which selects the [no-TF path](#1400-and-later-no-tf-path) at runtime. 14.00 and 14.10 have had the most testing. |
 
 <details>
-<summary><strong>Developer note: the optional 14.xx build switch</strong></summary>
+<summary><strong>Developer note: 14.xx FPKG profiles</strong></summary>
 
-The Makefile exposes `FPKG_FW_14_PLUS`. It enables the FPKG policy/profile tables for the 14.xx versions listed above rather than every 14.xx version, and is on by default. The 14.20 and 14.22 rows use the 14.23 MSGBUF/A53 handler placement and the alias-L2 bootstrap, and the A53 addresses are re-verified against the live dispatch table at install time. The 14.22 kernel addresses are checked against the 14.22 kernel image, but 14.22 has not been hardware-verified. See the [firmware policy](include/fpkg-firmware-policy.h) and [firmware profiles](include/fpkg-firmware-profile.h).
+The FPKG policy/profile tables cover only the 14.xx versions listed above, not every 14.xx version. The 14.20 and 14.22 rows use the 14.23 MSGBUF/A53 handler placement and the alias-L2 bootstrap, and the A53 addresses are re-verified against the live dispatch table at install time. The 14.22 kernel addresses are checked against the 14.22 kernel image, but 14.22 has not been hardware-verified. See the [firmware policy](include/fpkg-firmware-policy.h) and [firmware profiles](include/fpkg-firmware-profile.h).
 
 </details>
 
-### 14.xx no-TF build
+### 14.00 and later: no-TF path
 
 On 14.xx the hypervisor does not return a kernel-mode `#DB`, so the normal
-debug-register / single-step paths cannot complete. 14.xx uses a no-TF
-KELF/UELF path instead. It is the default, so a plain `make -j"$(nproc)"` builds a payload for 14.xx only:
+debug-register / single-step paths cannot complete. The payload checks the
+firmware at runtime and on 14.xx selects a no-TF KELF/UELF path instead:
 
-- `KSTUFF_KELF_NO_TF=1` builds the KELF trap/CR0 path using `savectx`/`resumectx`
-  and ret-terminated gadgets instead of TF single-step.
-- `FPKG_FW_14_PLUS=1` enables the 14.xx FPKG policy/profile tables.
-- `KSTUFF_FPKG_P2=1` enables the no-TF FPKG `verifyImage` path via `SblPfs:sx`
-  lock-owner poisoning and return hijack; it requires `KSTUFF_KELF_NO_TF=1`.
-- `KSTUFF_FSELF_P3=1` enables no-TF FSELF (fake-signed executables) via `auth sm sx`
-  lock-owner poisoning; `KSTUFF_FSELF_P3_NOXO=1` keeps fake-signed modules off the
-  execute-only load path.
+- The KELF trap/CR0 path uses `savectx`/`resumectx` and ret-terminated gadgets
+  instead of TF single-step.
+- The FPKG `verifyImage` path works through `SblPfs:sx` lock-owner poisoning and
+  return hijack.
+- FSELF (fake-signed executables) works through `auth sm sx` lock-owner
+  poisoning; the `KSTUFF_FSELF_P3_NOXO=1` build default keeps fake-signed modules
+  off the execute-only load path.
 - No-TF npdrm: the ShellCore `ioctl` hook emulates the npdrm verify/decrypt
   commands (`0xC0204E0D`/`0E`/`16`) for debug RIFs at the syscall entry, since
   the debug-register mailbox hook cannot be armed on 14.xx. It forces the fake
   license's `endTimestamp` to `INT64_MAX` so an expired entitlement no longer
-  shadows it, and falls through to the native ioctl for any other RIF. This is
-  automatic under `KSTUFF_KELF_NO_TF`; no separate flag.
-- `KSTUFF_KLOGK` (on whenever P2 or P3 is) writes `kstuff-k:` event lines into the kernel log.
-
-To build for 13.60 and below, turn no-TF off; the other 14.xx switches follow it:
-
-```sh
-make clean
-make -j"$(nproc)" KSTUFF_KELF_NO_TF=0
-```
+  shadows it, and falls through to the native ioctl for any other RIF.
+- `kstuff-k:` event lines are written into the kernel log.
 
 No-TF mode replaces the hardware debug-register hooks with lock-owner poisoning
 and syscall-entry emulation. The crypto `#GP` hooks are still armed, via the
@@ -172,7 +163,7 @@ cd kstuff-ng
 make -j"$(nproc)"
 ```
 
-The output is **`kstuff.elf`** in the repository root, built for 14.xx unless you turn no-TF off as shown above. To reproduce a specific published release, check out its tag (such as `v1.06`) and run `git submodule update --init --recursive` before `make`.
+The output is **`kstuff.elf`** in the repository root, for all supported firmware. To reproduce a specific published release, check out its tag (such as `v1.06`) and run `git submodule update --init --recursive` before `make`.
 
 <details>
 <summary><strong>Build options and maintenance</strong></summary>
@@ -182,11 +173,7 @@ The output is **`kstuff.elf`** in the repository root, built for 14.xx unless yo
 | `PS5_PAYLOAD_SDK` | Set to your SDK installation | Selects the PS5 toolchain and target headers/libraries. |
 | `KSTUFF_OBS` | `0` | Set to `1` to compile additional observation counters. |
 | `KSTUFF_DIAG_SLOW` | `0` | Set to `1` when chasing a load panic: pauses after each load marker so the log gets out. Adds about 7 seconds. |
-| `FPKG_FW_14_PLUS` | `1` | Enables the optional FPKG policy described above. |
-| `KSTUFF_KELF_NO_TF` | `1` | 14.xx no-TF trap path. |
-| `KSTUFF_FPKG_P2` | `1` | No-TF FPKG hooks (needs `KSTUFF_KELF_NO_TF=1`). |
-| `KSTUFF_FSELF_P3` | `1` | No-TF FSELF hooks (needs `KSTUFF_KELF_NO_TF=1`). |
-| `KSTUFF_FSELF_P3_NOXO` | `1` | Keeps fake-signed modules off the execute-only path. |
+| `KSTUFF_FSELF_P3_NOXO` | `1` | On 14.xx, keeps fake-signed modules off the execute-only path. |
 | `FPKG_A53_LD` | SDK `clang -fuse-ld=lld -Wl,--image-base=0` | Linker for the A53 FPKG worker. |
 | `FPKG_RESUME_TIMEOUT_US` | `60000000` | Sets the compiled FPKG resume timeout in microseconds. |
 

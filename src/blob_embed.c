@@ -8,6 +8,13 @@ asm(".section .data\n"
     "kek_end:\n");
 
 asm(".section .data\n"
+    ".globl kek_notf\n"
+    ".globl kek_notf_end\n"
+    "kek_notf:\n"
+    ".incbin \"src/kelf_notf\"\n"
+    "kek_notf_end:\n");
+
+asm(".section .data\n"
     ".globl uek\n"
     ".globl uek_end\n"
     "uek:\n"
