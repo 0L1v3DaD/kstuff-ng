@@ -839,11 +839,22 @@ static void *shellui_patch_thread(void *arg) {
             continue;
         }
         if (strncmp(appinfo.title_id, "NPXS40087", sizeof(appinfo.title_id)) == 0) {
-            if (new_pid == patched_pid)
+            /* WebKit child processes (SceNKWebProcess/SceNKUIProcess/SceNKNetworkProcess)
+             * share NPXS40087 with SceShellUI; only patch SceShellUI itself. */
+            if (new_pid == patched_pid) {
+                patched_pid = PID_NOT_FOUND;
                 progress.pid = PID_NOT_FOUND;
-            bool blocked = false;
-            retry_until_patched = !patch_new_shellui(new_pid, &patched_pid, &progress, &blocked) && !blocked;
-            retry_checks = 0;
+            }
+            pid_t shellui_pid = find_pid("SceShellUI");
+            if (new_pid == shellui_pid) {
+                bool blocked = false;
+                retry_until_patched = !patch_new_shellui(new_pid, &patched_pid, &progress, &blocked) && !blocked;
+                retry_checks = 0;
+            } else if (shellui_pid <= 0 || shellui_pid != patched_pid) {
+                retry_checks = SHELLUI_EVENT_RETRY_CHECKS;
+                if (shellui_pid > 0 && shellui_pid != patched_pid)
+                    retry_until_patched = true;
+            }
         } else if (appinfo.title_id[0] == '\0') {
             retry_checks = SHELLUI_EVENT_RETRY_CHECKS;
             retry_until_patched = false;
