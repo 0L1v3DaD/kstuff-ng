@@ -664,6 +664,36 @@ static pid_t find_pid(const char *name) {
     return pid;
 }
 
+static bool get_pid_comm(pid_t pid, char *comm, size_t comm_size) {
+    if (pid <= 0 || !comm || comm_size == 0)
+        return false;
+
+    int mib[4] = {CTL_KERN, KERN_PROC, KERN_PROC_PID, pid};
+    uint8_t buf[2048];
+    size_t buf_size = sizeof(buf);
+    if (sysctl(mib, 4, buf, &buf_size, NULL, 0) != 0)
+        return false;
+
+    int entry_size;
+    if (buf_size < sizeof(entry_size))
+        return false;
+    memcpy(&entry_size, buf, sizeof(entry_size));
+    if (entry_size < 447 + COMMLEN + 1 || (size_t)entry_size > buf_size)
+        return false;
+
+    const char *entry_name = (const char *)buf + 447;
+    size_t len = strnlen(entry_name, COMMLEN);
+    if (len >= comm_size)
+        len = comm_size - 1;
+    memcpy(comm, entry_name, len);
+    comm[len] = '\0';
+    return true;
+}
+
+static bool is_shellui_webkit_comm(const char *comm) {
+    return strncmp(comm, "NK", 2) == 0 || strncmp(comm, "SceNK", 5) == 0;
+}
+
 typedef struct app_info {
     uint32_t app_id;
     uint64_t unknown1;
@@ -839,6 +869,12 @@ static void *shellui_patch_thread(void *arg) {
             continue;
         }
         if (strncmp(appinfo.title_id, "NPXS40087", sizeof(appinfo.title_id)) == 0) {
+            /* WebKit child processes (NK*Process.self -> SceNK*Process) share
+             * NPXS40087 with SceShellUI; skip them without disturbing retry state. */
+            char comm[COMMLEN + 1];
+            if (get_pid_comm(new_pid, comm, sizeof(comm)) &&
+                is_shellui_webkit_comm(comm))
+                continue;
             if (new_pid == patched_pid)
                 progress.pid = PID_NOT_FOUND;
             bool blocked = false;
